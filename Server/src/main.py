@@ -22,6 +22,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 import os
+import sys
 import threading
 import time
 from typing import AsyncIterator, Any
@@ -159,6 +160,26 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
         _plugin_registry = PluginRegistry()
         loop = asyncio.get_running_loop()
         PluginHub.configure(_plugin_registry, loop)
+
+    # On Windows, the IOCP ProactorEventLoop can raise OSError(winerror=64)
+    # ("The specified network name is no longer available") when a client
+    # disconnects abruptly during an accept() call. This is transient and
+    # the accept loop retries automatically, but asyncio logs it as an
+    # unhandled task exception. Install a custom handler to suppress the noise.
+    if sys.platform == "win32":
+        _default_handler = loop.get_exception_handler()
+
+        def _win_exception_handler(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+            exc = context.get("exception")
+            if isinstance(exc, OSError) and getattr(exc, "winerror", None) == 64:
+                logger.debug("Suppressed transient WinError 64 in asyncio accept loop")
+                return
+            if _default_handler is not None:
+                _default_handler(loop, context)
+            else:
+                loop.default_exception_handler(context)
+
+        loop.set_exception_handler(_win_exception_handler)
 
     # Record server startup telemetry
     start_time = time.time()
